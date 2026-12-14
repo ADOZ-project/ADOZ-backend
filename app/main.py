@@ -55,8 +55,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="ADOZ API", version="0.1.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
-                   expose_headers=["Content-Disposition"])  # 배포 시 도메인 제한
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_methods=["*"], allow_headers=["*"],
+                   expose_headers=["Content-Disposition"])  # CORS_ORIGINS로 제한
 for r in (auth.router, users.router, teams.router, invites.router, meetings.router, tasks.router,
           comments.router, reports.router):
     app.include_router(r)

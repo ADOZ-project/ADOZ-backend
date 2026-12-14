@@ -6,6 +6,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "sqlite:///./adoz.db"
+    # 쉼표로 여러 개. 비워두면 모든 주소 허용(개발용)
+    cors_origins: str = ""
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        items = [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+        return items or ["*"]
 
     @field_validator("database_url")
     @classmethod
