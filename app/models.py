@@ -19,6 +19,10 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     fcm_token: Mapped[str | None] = mapped_column(String(512), nullable=True)
     character: Mapped[str | None] = mapped_column(String(1), nullable=True)  # a | d | o | z (없으면 프론트가 자동 배정)
+    # 캐릭터 꾸미기: 표정·색상(1~4, Figma 06 순서), 팀원에게 보이는 이름
+    character_face: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    character_color: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    display_name: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # 기존 가입자는 인증된 것으로 간주(server_default), 새로 가입한 사람만 False에서 시작
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="1")
     google_sub: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 구글 계정 고유 ID

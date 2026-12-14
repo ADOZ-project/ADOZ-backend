@@ -7,7 +7,7 @@ from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user, require_member
 from ..models import DONE, DRAFT, Task, Team, TeamInvite, TeamMember, User
-from ..schemas import (DirectInviteIn, InviteMemberPreview, InviteNextDue, InvitePreviewOut, MyInviteOut,
+from ..schemas import (avatar, DirectInviteIn, InviteMemberPreview, InviteNextDue, InvitePreviewOut, MyInviteOut,
                        PendingInviteOut, TeamOut)
 from ..services.notifications import notify_text
 from ..timeutil import as_utc, today_kst, utcnow
@@ -32,7 +32,7 @@ def preview_invite(invite_code: str, db: Session = Depends(get_db)):
     return InvitePreviewOut(
         team_name=team.name, inviter_name=leader.user.name if leader else "", member_count=len(team.members),
         max_members=settings.max_team_members, is_full=len(team.members) >= settings.max_team_members,
-        members=[InviteMemberPreview(user_id=m.user_id, name=m.user.name, character=m.user.character)
+        members=[InviteMemberPreview(user_id=m.user_id, name=m.user.name, **avatar(m.user))
                  for m in team.members],
         next_due=InviteNextDue(title=nxt.title, due_date=nxt.due_date) if nxt else None,
         expires_at=team.invite_expires_at)
@@ -63,7 +63,7 @@ def invite_user(team_id: int, body: DirectInviteIn, user: User = Depends(get_cur
     db.flush()
     notify_text(db, target.id, "invited", f"{user.name} 님이 '{team.name}' 팀에 초대했어요.")
     db.commit()
-    return PendingInviteOut(id=inv.id, user_id=target.id, name=target.name, character=target.character,
+    return PendingInviteOut(id=inv.id, user_id=target.id, name=target.name, **avatar(target),
                             created_at=inv.created_at)
 
 

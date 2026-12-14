@@ -6,14 +6,14 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..deps import get_current_user, require_member
 from ..models import Comment, Task, User
-from ..schemas import CommentIn, CommentOut
+from ..schemas import avatar, CommentIn, CommentOut
 
 router = APIRouter(tags=["comments"])
 
 
 def _out(c: Comment) -> CommentOut:
     return CommentOut(id=c.id, team_id=c.team_id, task_id=c.task_id, user_id=c.user_id, name=c.user.name,
-                      character=c.user.character, content=c.content, created_at=c.created_at)
+                      **avatar(c.user), content=c.content, created_at=c.created_at)
 
 
 @router.get("/teams/{team_id}/comments", response_model=list[CommentOut])
