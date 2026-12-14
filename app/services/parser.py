@@ -36,7 +36,7 @@ def name_aliases(full: str) -> set[str]:
     return aliases
 
 
-def match_member(name: str | None, members: dict[int, str]) -> int | None:
+def match_member(name: str | None, members: dict[int, str], nicknames: dict[int, str | None] | None = None) -> int | None:
     """이름 문자열을 팀원 user_id로 매칭. 모호하면(여러 명) None."""
     if not name:
         return None
@@ -46,6 +46,10 @@ def match_member(name: str | None, members: dict[int, str]) -> int | None:
     for uid, full in members.items():
         if n in name_aliases(full):
             return uid
+    # 실명으로 못 찾으면 '팀원에게 보이는 이름'(닉네임)으로 정확히 일치하는 사람 (한 명일 때만)
+    nick = [uid for uid, dn in (nicknames or {}).items() if dn and dn.strip() == n]
+    if len(nick) == 1:
+        return nick[0]
     fuzzy = [uid for uid, full in members.items() if len(n) >= 2 and (n in full or full in n)]
     return fuzzy[0] if len(fuzzy) == 1 else None
 

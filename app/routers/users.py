@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..deps import get_current_user, require_member
 from ..models import TeamMember, User
-from ..schemas import UserSearchOut
+from ..schemas import avatar, UserSearchOut
 
 router = APIRouter(tags=["users"])
 
@@ -28,5 +28,5 @@ def search_users(q: str = Query(min_length=2, max_length=100), team_id: int | No
         require_member(db, team_id, user)
         stmt = stmt.where(User.id.not_in(select(TeamMember.user_id).where(TeamMember.team_id == team_id)))
     found = db.scalars(stmt.order_by(User.name, User.id).limit(10)).all()
-    return [UserSearchOut(id=u.id, name=u.name, character=u.character,
+    return [UserSearchOut(id=u.id, name=u.name, **avatar(u),
                           email=u.email if u.email.lower() == q.lower() else _mask_email(u.email)) for u in found]

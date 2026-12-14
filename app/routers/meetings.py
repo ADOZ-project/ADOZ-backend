@@ -37,26 +37,32 @@ def _meeting_out(db: Session, m: Meeting) -> MeetingOut:
                       tasks=list(m.tasks))
 
 
+def _team_names(db: Session, team_id: int) -> tuple[dict[int, str], dict[int, str | None]]:
+    """팀원 실명 {user_id: name}, 닉네임 {user_id: display_name}"""
+    users = db.scalars(select(User).join(TeamMember, TeamMember.user_id == User.id).where(TeamMember.team_id == team_id)).all()
+    return {u.id: u.name for u in users}, {u.id: u.display_name for u in users}
+
+
 @router.post("/meetings/preview", response_model=MeetingPreviewOut)
 def preview_meeting(body: MeetingPreviewIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """회의 중 실시간 화면용 미리보기: 저장하지 않고, AI도 쓰지 않는 규칙 기반으로 할 일 후보와 발언 점유율을 계산.
     team_id를 주면 발언자·담당자를 팀원과 연결해 user_id를 채운다"""
     members: dict[int, str] = {}
+    nicks: dict[int, str | None] = {}
     if body.team_id is not None:
         require_member(db, body.team_id, user)
-        members = {u.id: u.name for u in db.scalars(
-            select(User).join(TeamMember, TeamMember.user_id == User.id).where(TeamMember.team_id == body.team_id))}
+        members, nicks = _team_names(db, body.team_id)
     utts = parser.parse_utterances(body.raw_text)
     names = list(members.values()) or sorted({sp for sp, _ in utts})
 
     tasks = []
     for it in ai.analyze_rule(body.raw_text, names, today_kst()).action_items:
-        uid = parser.match_member(it.assignee, members)
+        uid = parser.match_member(it.assignee, members, nicks)
         tasks.append(PreviewTask(assignee_name=members[uid] if uid else it.assignee, title=it.task[:300]))
 
     chars: dict[tuple[int | None, str], int] = {}
     for sp, content in utts:
-        uid = parser.match_member(sp, members)
+        uid = parser.match_member(sp, members, nicks)
         key = (uid, members[uid] if uid else sp)
         chars[key] = chars.get(key, 0) + parser.count_chars(content)
     total = sum(chars.values())
@@ -70,15 +76,14 @@ def create_meeting(team_id: int, body: MeetingCreate, user: User = Depends(get_c
                    db: Session = Depends(get_db)):
     """회의록 텍스트 → 화자별 발언 저장 + AI 요약/할 일 추출(초안). 확정은 /meetings/{id}/confirm"""
     require_member(db, team_id, user)
-    members = {u.id: u.name for u in db.scalars(
-        select(User).join(TeamMember, TeamMember.user_id == User.id).where(TeamMember.team_id == team_id))}
+    members, nicks = _team_names(db, team_id)
     mdate = body.meeting_date or today_kst()
 
     meeting = Meeting(team_id=team_id, created_by=user.id, title=body.title.strip() or "팀 회의",
                       raw_text=body.raw_text, meeting_date=mdate)
     for speaker, content in parser.parse_utterances(body.raw_text):
         meeting.utterances.append(Utterance(speaker_name=speaker, content=content,
-                                            user_id=parser.match_member(speaker, members),
+                                            user_id=parser.match_member(speaker, members, nicks),
                                             char_count=parser.count_chars(content)))
     analysis = ai.analyze_meeting(body.raw_text, list(members.values()), mdate)
     meeting.summary, meeting.ai_source = analysis.summary, analysis.source
@@ -86,7 +91,7 @@ def create_meeting(team_id: int, body: MeetingCreate, user: User = Depends(get_c
     db.flush()
 
     for it in analysis.action_items:
-        uid = parser.match_member(it.assignee, members)
+        uid = parser.match_member(it.assignee, members, nicks)
         db.add(Task(team_id=team_id, meeting_id=meeting.id, assignee_id=uid, assignee_name_raw=it.assignee,
                     title=it.task[:300], due_date=it.due_date, difficulty=min(3, max(1, it.difficulty)),
                     status=DRAFT))

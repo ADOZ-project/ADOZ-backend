@@ -12,7 +12,7 @@ from ..database import get_db
 from ..deps import get_current_user, require_member
 from ..models import (DONE, AiComment, Comment, ContributionSnapshot, Meeting, MeetingAgreement, Task, TaskReview,
                       Team, TeamInvite, TeamMember, Upload, User, Utterance)
-from ..schemas import (JoinIn, LeaderIn, MemberOut, MemberUpdate, PendingInviteOut, TeamCreate, TeamOut,
+from ..schemas import (avatar, JoinIn, LeaderIn, MemberOut, MemberUpdate, PendingInviteOut, TeamCreate, TeamOut,
                        TeamUpdate)
 from ..services.contribution import record_snapshot
 from ..services.notifications import notify_text
@@ -26,7 +26,7 @@ _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 헷갈리는 문자(0,O,1,I) �
 
 def _member_out(m: TeamMember) -> MemberOut:
     return MemberOut(user_id=m.user_id, name=m.user.name, role=m.role, position=m.position,
-                     character=m.user.character)
+                     **avatar(m.user))
 
 
 def team_out(db: Session, team: Team) -> TeamOut:
@@ -36,7 +36,7 @@ def team_out(db: Session, team: Team) -> TeamOut:
         id=team.id, name=team.name, invite_code=team.invite_code, invite_expires_at=team.invite_expires_at,
         deadline=team.deadline, subject=team.subject, created_at=team.created_at,
         max_members=settings.max_team_members, members=[_member_out(m) for m in team.members],
-        pending_invites=[PendingInviteOut(id=i.id, user_id=i.user_id, name=i.user.name, character=i.user.character,
+        pending_invites=[PendingInviteOut(id=i.id, user_id=i.user_id, name=i.user.name, **avatar(i.user),
                                           created_at=i.created_at) for i in pending])
 
 

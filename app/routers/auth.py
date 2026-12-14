@@ -132,9 +132,15 @@ def me(user: User = Depends(get_current_user)):
 
 @router.patch("/me", response_model=UserOut)
 def update_me(body: ProfileUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """내 프로필 수정 (현재는 캐릭터)"""
+    """내 프로필 수정: 캐릭터 몸통·표정·색상, 팀원에게 보이는 이름. 보낸 필드만 바뀐다"""
     if body.character is not None:
         user.character = body.character
+    if body.character_face is not None:
+        user.character_face = body.character_face
+    if body.character_color is not None:
+        user.character_color = body.character_color
+    if body.display_name is not None:
+        user.display_name = body.display_name.strip() or None  # ""이면 지움 → name 사용
     db.commit()
     return user
 

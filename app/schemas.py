@@ -12,6 +12,12 @@ def _as_utc(v: datetime) -> datetime:
 UtcDT = Annotated[datetime, AfterValidator(_as_utc)]
 
 
+def avatar(user) -> dict:
+    """User → 캐릭터 꾸미기 필드 묶음 (응답 스키마에 **avatar(u) 로 펼쳐 넣기)"""
+    return {"character": user.character, "character_face": user.character_face,
+            "character_color": user.character_color, "display_name": user.display_name}
+
+
 class ORM(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -42,18 +48,30 @@ class OAuthOut(TokenOut):
 
 
 Character = Literal["a", "d", "o", "z"]
+Choice4 = Annotated[int, Field(ge=1, le=4)]  # 표정·색상: Figma 06의 4가지 중 몇 번째(1~4)
 
 
-class UserOut(ORM):
+class AvatarFields(BaseModel):
+    """캐릭터 꾸미기 정보. 응답에서 사용자가 나오는 곳마다 함께 내려간다 (없으면 null → 프론트 기본값)"""
+    character: Character | None = None
+    character_face: int | None = None
+    character_color: int | None = None
+    display_name: str | None = None  # 팀원에게 보이는 이름 (없으면 name 사용)
+
+
+class UserOut(AvatarFields, ORM):
     id: int
     name: str
     email: EmailStr
-    character: Character | None = None
     email_verified: bool = True
 
 
 class ProfileUpdate(BaseModel):
+    """보낸 필드만 바뀐다. display_name은 빈 문자열("")이면 지움(→ name 사용)"""
     character: Character | None = None
+    character_face: Choice4 | None = None
+    character_color: Choice4 | None = None
+    display_name: str | None = Field(default=None, max_length=20)
 
 
 class EmailCodeIn(BaseModel):
@@ -70,11 +88,10 @@ class EmailVerifiedOut(BaseModel):
     verified: bool = True
 
 
-class UserSearchOut(BaseModel):
+class UserSearchOut(AvatarFields):
     id: int
     name: str
     email: str  # 이메일을 정확히 입력해 찾은 경우가 아니면 일부를 가려서 내려줌
-    character: Character | None = None
 
 
 class PasswordResetIn(BaseModel):
@@ -113,23 +130,21 @@ class JoinIn(BaseModel):
     invite_code: str
 
 
-class MemberOut(BaseModel):
+class MemberOut(AvatarFields):
     user_id: int
     name: str
     role: str
     position: str | None = None
-    character: Character | None = None
 
 
 class MemberUpdate(BaseModel):
     position: str | None = Field(default=None, max_length=50)  # 빈 문자열("")이면 지움
 
 
-class PendingInviteOut(BaseModel):
+class PendingInviteOut(AvatarFields):
     id: int
     user_id: int
     name: str
-    character: Character | None = None
     status: str = "pending"
     created_at: UtcDT
 
@@ -147,10 +162,9 @@ class TeamOut(BaseModel):
     pending_invites: list[PendingInviteOut] = []
 
 
-class InviteMemberPreview(BaseModel):
+class InviteMemberPreview(AvatarFields):
     user_id: int
     name: str
-    character: Character | None = None
 
 
 class InviteNextDue(BaseModel):
@@ -293,13 +307,12 @@ class CommentIn(BaseModel):
     task_id: int | None = None
 
 
-class CommentOut(BaseModel):
+class CommentOut(AvatarFields):
     id: int
     team_id: int
     task_id: int | None
     user_id: int
     name: str
-    character: Character | None = None
     content: str
     created_at: UtcDT
 
