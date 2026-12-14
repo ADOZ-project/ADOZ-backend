@@ -1,59 +1,98 @@
 import secrets
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user, require_member
-from ..models import DONE, Task, Team, TeamMember, User
-from ..schemas import JoinIn, LeaderIn, MemberOut, TeamCreate, TeamOut, TeamUpdate
+from ..models import DONE, Task, Team, TeamInvite, TeamMember, User
+from ..schemas import (JoinIn, LeaderIn, MemberOut, MemberUpdate, PendingInviteOut, TeamCreate, TeamOut,
+                       TeamUpdate)
 from ..services.contribution import record_snapshot
+from ..timeutil import as_utc, utcnow
 
 router = APIRouter(tags=["teams"])
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 헷갈리는 문자(0,O,1,I) 제외
 
 
-def _team_out(team: Team) -> TeamOut:
-    return TeamOut(id=team.id, name=team.name, invite_code=team.invite_code, deadline=team.deadline,
-                   members=[MemberOut(user_id=m.user_id, name=m.user.name, role=m.role) for m in team.members])
+def _member_out(m: TeamMember) -> MemberOut:
+    return MemberOut(user_id=m.user_id, name=m.user.name, role=m.role, position=m.position,
+                     character=m.user.character)
+
+
+def team_out(db: Session, team: Team) -> TeamOut:
+    pending = db.scalars(select(TeamInvite).where(TeamInvite.team_id == team.id, TeamInvite.status == "pending")
+                         .order_by(TeamInvite.id)).all()
+    return TeamOut(
+        id=team.id, name=team.name, invite_code=team.invite_code, invite_expires_at=team.invite_expires_at,
+        deadline=team.deadline, subject=team.subject, created_at=team.created_at,
+        max_members=settings.max_team_members, members=[_member_out(m) for m in team.members],
+        pending_invites=[PendingInviteOut(id=i.id, user_id=i.user_id, name=i.user.name, character=i.user.character,
+                                          created_at=i.created_at) for i in pending])
+
+
+def _new_invite_code(db: Session) -> str:
+    for _ in range(10):
+        code = "".join(secrets.choice(_ALPHABET) for _ in range(6))
+        if not db.scalar(select(Team.id).where(Team.invite_code == code)):
+            return code
+    raise HTTPException(500, "초대 코드를 만들지 못했습니다. 다시 시도해 주세요")
+
+
+def new_invite_expiry():
+    return utcnow() + timedelta(days=settings.invite_valid_days)
 
 
 @router.post("/teams", response_model=TeamOut, status_code=201)
 def create_team(body: TeamCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    for _ in range(10):
-        code = "".join(secrets.choice(_ALPHABET) for _ in range(6))
-        if not db.scalar(select(Team.id).where(Team.invite_code == code)):
-            break
-    team = Team(name=body.name.strip(), deadline=body.deadline, invite_code=code)
+    team = Team(name=body.name.strip(), deadline=body.deadline, subject=(body.subject or "").strip() or None,
+                invite_code=_new_invite_code(db), invite_expires_at=new_invite_expiry())
     team.members.append(TeamMember(user_id=user.id, role="leader"))
     db.add(team)
     db.commit()
-    return _team_out(team)
+    return team_out(db, team)
 
 
 @router.post("/teams/join", response_model=TeamOut)
 def join_team(body: JoinIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """초대 코드로 참여. 없는 코드 404 · 이미 참여 409 · 만료된 코드 410 · 정원 초과 403"""
     team = db.scalar(select(Team).where(Team.invite_code == body.invite_code.strip().upper()))
     if not team:
         raise HTTPException(404, "초대 코드가 올바르지 않습니다")
     if any(m.user_id == user.id for m in team.members):
         raise HTTPException(409, "이미 참여한 팀입니다")
+    if team.invite_expires_at and as_utc(team.invite_expires_at) < utcnow():
+        raise HTTPException(410, "초대 링크가 만료되었어요")
+    if len(team.members) >= settings.max_team_members:
+        raise HTTPException(403, "팀이 꽉 찼어요")
     team.members.append(TeamMember(user_id=user.id, role="member"))
     db.commit()
-    return _team_out(team)
+    return team_out(db, team)
 
 
 @router.get("/teams", response_model=list[TeamOut])
 def my_teams(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     teams = db.scalars(select(Team).join(TeamMember).where(TeamMember.user_id == user.id)).all()
-    return [_team_out(t) for t in teams]
+    return [team_out(db, t) for t in teams]
 
 
 @router.get("/teams/{team_id}", response_model=TeamOut)
 def get_team(team_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_member(db, team_id, user)
-    return _team_out(db.get(Team, team_id))
+    return team_out(db, db.get(Team, team_id))
+
+
+@router.post("/teams/{team_id}/invite-code/renew", response_model=TeamOut)
+def renew_invite_code(team_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """초대 코드를 새로 만들고 유효기간을 다시 부여 (팀장). 이전 코드는 즉시 쓸 수 없게 됨"""
+    _require_leader(db, team_id, user)
+    team = db.get(Team, team_id)
+    team.invite_code, team.invite_expires_at = _new_invite_code(db), new_invite_expiry()
+    db.commit()
+    return team_out(db, team)
 
 
 def _require_leader(db: Session, team_id: int, user: User) -> TeamMember:
@@ -74,8 +113,10 @@ def update_team(team_id: int, body: TeamUpdate, user: User = Depends(get_current
         team.deadline = body.deadline
     if body.clear_deadline:
         team.deadline = None
+    if body.subject is not None:
+        team.subject = body.subject.strip() or None
     db.commit()
-    return _team_out(team)
+    return team_out(db, team)
 
 
 @router.post("/teams/{team_id}/leader", response_model=TeamOut)
@@ -87,7 +128,23 @@ def transfer_leader(team_id: int, body: LeaderIn, user: User = Depends(get_curre
         raise HTTPException(422, "팀원이 아닌 사용자입니다")
     me.role, target.role = "member", "leader"
     db.commit()
-    return _team_out(db.get(Team, team_id))
+    return team_out(db, db.get(Team, team_id))
+
+
+@router.patch("/teams/{team_id}/members/{user_id}", response_model=MemberOut)
+def update_member(team_id: int, user_id: int, body: MemberUpdate, user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    """팀원 역할 설명(position) 수정 — 본인 또는 팀장"""
+    me = require_member(db, team_id, user)
+    if user_id != user.id and me.role != "leader":
+        raise HTTPException(403, "다른 팀원의 역할은 팀장만 수정할 수 있습니다")
+    target = db.scalar(select(TeamMember).where(TeamMember.team_id == team_id, TeamMember.user_id == user_id))
+    if not target:
+        raise HTTPException(404, "팀원이 아닙니다")
+    if body.position is not None:
+        target.position = body.position.strip() or None
+    db.commit()
+    return _member_out(target)
 
 
 @router.delete("/teams/{team_id}/members/{user_id}", status_code=204)

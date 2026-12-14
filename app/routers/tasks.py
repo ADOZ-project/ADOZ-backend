@@ -9,12 +9,15 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user, get_task_for_member, require_member
-from ..models import DOING, DONE, DRAFT, REVIEW, TASK_STATUSES, TODO, Meeting, Task, TeamMember, Upload, User
+from ..models import (DOING, DONE, DRAFT, REVIEW, TASK_STATUSES, TODO, Meeting, Task, TaskReview, TeamMember, Upload,
+                      User)
 from ..schemas import RejectIn, TaskCreate, TaskOut, TaskUpdate, UploadOut
 from ..services import files, parser
 from ..services.contribution import record_snapshot
 from ..services.notifications import notify
+from ..services.task_cleanup import delete_task_children
 from ..timeutil import to_kst_date, utcnow
+from .meetings import reset_agreements
 
 router = APIRouter(tags=["tasks"])
 MAX_UPLOAD = 10 * 1024 * 1024
@@ -65,8 +68,11 @@ def create_task(team_id: int, body: TaskCreate, user: User = Depends(get_current
             raise HTTPException(403, "다른 팀원에게 할 일을 배정하는 것은 팀장만 가능합니다")
 
     task = Task(team_id=team_id, meeting_id=body.meeting_id, assignee_id=body.assignee_id, title=body.title.strip(),
-                due_date=body.due_date, difficulty=body.difficulty, status=DRAFT if draft else TODO)
+                due_date=body.due_date, difficulty=body.difficulty, status=DRAFT if draft else TODO,
+                category=(body.category or "").strip() or None, description=(body.description or "").strip() or None)
     db.add(task)
+    if draft:
+        reset_agreements(db, body.meeting_id)
     db.flush()
     if not draft and task.assignee_id != user.id:
         notify(db, task.assignee_id, "assigned", task)
@@ -85,7 +91,8 @@ def update_task(task_id: int, body: TaskUpdate, user: User = Depends(get_current
     task, member = get_task_for_member(db, task_id, user)
     is_owner = task.assignee_id == user.id
     is_leader = member.role == "leader"
-    editing_fields = any(v is not None for v in (body.title, body.due_date, body.difficulty, body.assignee_id)) or body.clear_due_date
+    editing_fields = any(v is not None for v in (body.title, body.due_date, body.difficulty, body.assignee_id,
+                                                  body.category, body.description)) or body.clear_due_date
 
     if task.status == DRAFT:
         pass  # 초안은 팀원 누구나 수정 가능
@@ -95,6 +102,22 @@ def update_task(task_id: int, body: TaskUpdate, user: User = Depends(get_current
         if body.status is not None and not (is_owner or is_leader):
             raise HTTPException(403, "담당자 또는 팀장만 상태를 변경할 수 있습니다")
 
+    if body.reroll:  # 룰렛 다시 돌리기: 확정 전 할 일마다 1번. 새 담당자는 같은 요청의 assignee_id로 함께 보냄
+        if task.status != DRAFT:
+            raise HTTPException(409, "확정된 할 일은 다시 돌릴 수 없어요")
+        if task.reroll_used:
+            raise HTTPException(409, "다시 돌리기는 할 일마다 한 번만 쓸 수 있어요")
+        task.reroll_used = True
+    if body.progress is not None:
+        if task.status == DRAFT:
+            raise HTTPException(409, "확정된 할 일만 진행률을 바꿀 수 있어요")
+        if not (is_owner or is_leader):
+            raise HTTPException(403, "담당자 또는 팀장만 진행률을 바꿀 수 있습니다")
+        task.progress = body.progress
+    if body.category is not None:
+        task.category = body.category.strip() or None
+    if body.description is not None:
+        task.description = body.description.strip() or None
     if body.title is not None:
         task.title = body.title.strip()
     if body.due_date is not None:
@@ -129,6 +152,8 @@ def update_task(task_id: int, body: TaskUpdate, user: User = Depends(get_current
         task.status = st
 
     db.add(task)
+    if task.status == DRAFT and (editing_fields or body.reroll):
+        reset_agreements(db, task.meeting_id)  # 배분이 바뀌었으니 팀원 동의를 다시 받음
     db.flush()
     if newly_done:
         on_time = not task.due_date or to_kst_date(task.completed_at) <= task.due_date
@@ -158,6 +183,7 @@ def approve_task(task_id: int, user: User = Depends(get_current_user), db: Sessi
     """완료 승인 → DONE. 마감 준수는 승인 시각이 아니라 제출 시각(completed_at)으로 판단"""
     task = _review_target(db, task_id, user)
     task.status = DONE
+    db.add(TaskReview(team_id=task.team_id, task_id=task.id, reviewer_id=user.id, action="approve"))
     db.flush()
     if task.assignee_id:
         on_time = not task.due_date or to_kst_date(task.completed_at) <= task.due_date
@@ -173,6 +199,7 @@ def reject_task(task_id: int, body: RejectIn | None = None, user: User = Depends
     """보완 요청 → DOING으로 되돌림"""
     task = _review_target(db, task_id, user)
     task.status, task.completed_at = DOING, None
+    db.add(TaskReview(team_id=task.team_id, task_id=task.id, reviewer_id=user.id, action="reject"))
     db.flush()
     if task.assignee_id:
         notify(db, task.assignee_id, "rejected", task, note=body.reason.strip() if body and body.reason else None)
@@ -187,6 +214,9 @@ def delete_task(task_id: int, user: User = Depends(get_current_user), db: Sessio
         raise HTTPException(403, "확정된 할 일은 팀장만 삭제할 수 있습니다")
     if db.scalar(select(Upload.id).where(Upload.task_id == task.id)):
         raise HTTPException(409, "업로드된 자료가 있는 할 일은 삭제할 수 없습니다")
+    if task.status == DRAFT:
+        reset_agreements(db, task.meeting_id)
+    delete_task_children(db, [task.id])
     db.delete(task)
     db.commit()
 
