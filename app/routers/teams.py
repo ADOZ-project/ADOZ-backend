@@ -1,19 +1,25 @@
+import logging
+import os
 import secrets
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user, require_member
-from ..models import DONE, Task, Team, TeamInvite, TeamMember, User
+from ..models import (DONE, AiComment, Comment, ContributionSnapshot, Meeting, MeetingAgreement, Task, TaskReview,
+                      Team, TeamInvite, TeamMember, Upload, User, Utterance)
 from ..schemas import (JoinIn, LeaderIn, MemberOut, MemberUpdate, PendingInviteOut, TeamCreate, TeamOut,
                        TeamUpdate)
 from ..services.contribution import record_snapshot
+from ..services.notifications import notify_text
+from ..services.task_cleanup import delete_task_children
 from ..timeutil import as_utc, utcnow
 
+log = logging.getLogger(__name__)
 router = APIRouter(tags=["teams"])
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 헷갈리는 문자(0,O,1,I) 제외
 
@@ -164,3 +170,40 @@ def remove_member(team_id: int, user_id: int, user: User = Depends(get_current_u
     db.delete(target)
     db.commit()
     record_snapshot(db, team_id)
+
+
+@router.delete("/teams/{team_id}", status_code=204)
+def delete_team(team_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """팀 삭제 (팀장만). 회의·할 일·업로드 파일·코멘트·기여도 기록까지 전부 지우고 되돌릴 수 없음.
+    다른 팀원에게는 '팀이 삭제됐어요' 알림을 남긴다."""
+    _require_leader(db, team_id, user)
+    team = db.get(Team, team_id)
+    others = [uid for uid in db.scalars(select(TeamMember.user_id).where(TeamMember.team_id == team_id))
+              if uid != user.id]
+    team_name = team.name
+
+    task_ids = list(db.scalars(select(Task.id).where(Task.team_id == team_id)))
+    meeting_ids = list(db.scalars(select(Meeting.id).where(Meeting.team_id == team_id)))
+    file_paths = list(db.scalars(select(Upload.path).where(Upload.team_id == team_id)))
+
+    # 외래키 순서대로: 자식 → 부모
+    delete_task_children(db, task_ids)
+    for model in (Comment, TaskReview, Upload, ContributionSnapshot, AiComment, TeamInvite):
+        db.execute(delete(model).where(model.team_id == team_id))
+    db.execute(delete(Task).where(Task.team_id == team_id))
+    if meeting_ids:
+        db.execute(delete(MeetingAgreement).where(MeetingAgreement.meeting_id.in_(meeting_ids)))
+        db.execute(delete(Utterance).where(Utterance.meeting_id.in_(meeting_ids)))
+    db.execute(delete(Meeting).where(Meeting.team_id == team_id))
+    db.execute(delete(TeamMember).where(TeamMember.team_id == team_id))
+    db.execute(delete(Team).where(Team.id == team_id))
+    for uid in others:
+        notify_text(db, uid, "team_deleted", f"팀장이 '{team_name}' 팀을 삭제했어요.")
+    db.commit()
+
+    # DB 정리가 끝난 뒤 실제 파일 삭제 (실패해도 응답은 성공)
+    for path in file_paths:
+        try:
+            os.remove(path)
+        except OSError:
+            log.warning("업로드 파일 삭제 실패: %s", path)
