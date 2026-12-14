@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -5,6 +6,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "sqlite:///./adoz.db"
+
+    @field_validator("database_url")
+    @classmethod
+    def _normalize_database_url(cls, v: str) -> str:
+        """클라우드(Railway 등)가 주는 mysql://... 주소를 그대로 붙여넣어도 동작하게 보정:
+        PyMySQL 드라이버 지정 + 한글이 깨지지 않도록 utf8mb4"""
+        if v.startswith("mysql://"):
+            v = "mysql+pymysql://" + v[len("mysql://"):]
+        if v.startswith("mysql+pymysql://") and "charset=" not in v:
+            v += ("&" if "?" in v else "?") + "charset=utf8mb4"
+        return v
     secret_key: str = "dev-secret-change-me"
     access_token_expire_minutes: int = 60 * 24 * 7
 
@@ -13,6 +25,28 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-5-mini"
     openai_base_url: str | None = None
     ai_provider: str = "openai"  # 회의록 ai_source에 기록되는 이름
+
+    # 메일 발송 (SMTP). smtp_host가 비어 있으면 메일 대신 서버 로그에 인증번호를 출력(개발용)
+    smtp_host: str | None = None
+    smtp_port: int = 587  # 587 = STARTTLS, 465 = SSL
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    mail_from: str | None = None  # 비우면 smtp_user 사용
+
+    # 이메일 인증번호
+    email_code_ttl_minutes: int = 10
+    email_code_max_attempts: int = 5
+    email_code_resend_seconds: int = 60
+
+    # 가입 이메일 인증: True면 인증을 마치지 않은 계정은 로그인할 수 없다 (프론트 연동 후 켜기)
+    email_verification_required: bool = False
+
+    # 구글 로그인: 구글 클라우드 콘솔에서 만든 'OAuth 클라이언트 ID'(웹). 여러 개면 쉼표로 구분. 비우면 구글 로그인 비활성
+    google_client_id: str | None = None
+
+    # 팀
+    max_team_members: int = 8
+    invite_valid_days: int = 7
 
     storage_dir: str = "./storage"
     font_path: str | None = None

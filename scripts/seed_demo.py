@@ -114,17 +114,22 @@ def main() -> None:
     styles = {email: style for _, email, style in MEMBERS}
     with TestClient(app) as c, SessionLocal() as db:
         tokens, uid_style = {}, {}
-        for name, email, style in MEMBERS:
+        for i, (name, email, style) in enumerate(MEMBERS):
             uid = c.post("/auth/register", json={"name": name, "email": email, "password": PASSWORD}).json()["id"]
+            demo_user = db.get(User, uid)  # 시연 계정: 이메일 인증을 마친 상태 + 캐릭터 지정
+            demo_user.email_verified, demo_user.character = True, "adoz"[i % 4]
+            db.commit()
             tokens[uid] = c.post("/auth/login", json={"email": email, "password": PASSWORD}).json()["access_token"]
             uid_style[uid] = styles[email]
         h = lambda uid: {"Authorization": f"Bearer {tokens[uid]}"}  # noqa: E731
         leader = next(iter(tokens))
-        team = c.post("/teams", json={"name": TEAM_NAME, "deadline": (today + timedelta(days=14)).isoformat()},
-                      headers=h(leader)).json()
+        team = c.post("/teams", json={"name": TEAM_NAME, "deadline": (today + timedelta(days=14)).isoformat(),
+                                      "subject": "소프트웨어 (캡스톤 3조)"}, headers=h(leader)).json()
         for uid in list(tokens)[1:]:
             c.post("/teams/join", json={"invite_code": team["invite_code"]}, headers=h(uid))
         tid = team["id"]
+        for uid, pos in zip(tokens, ("기획 · 발표", "프론트엔드", "사용자 조사", "UI/UX 디자인")):
+            c.patch(f"/teams/{tid}/members/{uid}", json={"position": pos}, headers=h(leader))
 
         last_snap, done_count = 0, {uid: 0 for uid in tokens}
         pending: list[tuple[datetime, int]] = []  # (완료 시각, task_id)

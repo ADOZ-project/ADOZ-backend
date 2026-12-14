@@ -5,7 +5,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import DONE, DRAFT, REVIEW, ContributionSnapshot, Meeting, Task, TeamMember, Upload, User, Utterance
+from ..models import (DONE, DRAFT, REVIEW, Comment, ContributionSnapshot, Meeting, Task, TaskReview, TeamMember, Upload,
+                      User, Utterance)
 from ..timeutil import to_kst_date, today_kst
 
 
@@ -24,6 +25,9 @@ class MemberScore:
     on_time_rate: float | None = None  # 마감이 도래했거나 완료된 할 일 중 기한 내 완료 비율
     total: float = 0.0  # 0~100
     persona: str = ""
+    feedback_count: int = 0  # 완료 승인 + 보완 요청 + 코멘트 횟수 (종합 기여도 점수에는 반영하지 않음, 리포트 5각형용)
+    feedback_share: float = 0.0
+    ai_comment: str = ""  # 엔드포인트에서 채움 (캐시된 AI/템플릿 코멘트)
 
 
 def _share(values: dict[int, float]) -> dict[int, float]:
@@ -79,6 +83,16 @@ def compute_scores(db: Session, team_id: int) -> list[MemberScore]:
     ):
         if uid in scores:
             scores[uid].upload_chars = int(chars or 0)
+
+    # 4) 피드백: 승인·보완 요청·코멘트를 남긴 횟수
+    fb = {uid: 0 for uid in scores}
+    for model, col in ((TaskReview, TaskReview.reviewer_id), (Comment, Comment.user_id)):
+        for uid, n in db.execute(select(col, func.count(model.id)).where(model.team_id == team_id).group_by(col)):
+            if uid in fb:
+                fb[uid] += int(n)
+    fbs = _share({u: float(n) for u, n in fb.items()})
+    for uid, s in scores.items():
+        s.feedback_count, s.feedback_share = fb[uid], fbs[uid]
 
     sp = _share({u: s.speech_chars for u, s in scores.items()})
     tk = _share({u: s.task_points for u, s in scores.items()})

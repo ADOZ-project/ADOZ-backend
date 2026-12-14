@@ -126,6 +126,9 @@ def _analyze_rule(raw: str, names: list[str], meeting_date: date) -> MeetingAnal
     return MeetingAnalysis(summary, items, "rule")
 
 
+analyze_rule = _analyze_rule  # 저장 없는 실시간 미리보기용 (AI를 호출하지 않음)
+
+
 def analyze_meeting(raw: str, names: list[str], meeting_date: date) -> MeetingAnalysis:
     if settings.openai_api_key:
         try:

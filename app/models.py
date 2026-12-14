@@ -18,6 +18,10 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     fcm_token: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    character: Mapped[str | None] = mapped_column(String(1), nullable=True)  # a | d | o | z (없으면 프론트가 자동 배정)
+    # 기존 가입자는 인증된 것으로 간주(server_default), 새로 가입한 사람만 False에서 시작
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="1")
+    google_sub: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 구글 계정 고유 ID
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -27,6 +31,8 @@ class Team(Base):
     name: Mapped[str] = mapped_column(String(100))
     invite_code: Mapped[str] = mapped_column(String(12), unique=True, index=True)
     deadline: Mapped[date | None] = mapped_column(Date, nullable=True)
+    subject: Mapped[str | None] = mapped_column(String(100), nullable=True)  # 교과목·소속 (리포트용)
+    invite_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     members: Mapped[list["TeamMember"]] = relationship(back_populates="team", cascade="all, delete-orphan")
 
@@ -38,6 +44,7 @@ class TeamMember(Base):
     team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     role: Mapped[str] = mapped_column(String(20), default="member")  # leader | member
+    position: Mapped[str | None] = mapped_column(String(50), nullable=True)  # 역할 설명 (예: UI/UX 설계)
     team: Mapped[Team] = relationship(back_populates="members")
     user: Mapped[User] = relationship()
 
@@ -53,6 +60,7 @@ class Meeting(Base):
     ai_source: Mapped[str] = mapped_column(String(10), default="rule")  # openai | groq | rule
     meeting_date: Mapped[date] = mapped_column(Date)
     confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     utterances: Mapped[list["Utterance"]] = relationship(cascade="all, delete-orphan")
     tasks: Mapped[list["Task"]] = relationship(back_populates="meeting")
@@ -79,14 +87,23 @@ class Task(Base):
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     difficulty: Mapped[int] = mapped_column(Integer, default=2)  # 1~3
     status: Mapped[str] = mapped_column(String(10), default=DRAFT)
+    category: Mapped[str | None] = mapped_column(String(20), nullable=True)  # 기획 | 디자인 | 개발 | 자료조사 ...
+    description: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    progress: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0~100
+    reroll_used: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     assignee: Mapped[User | None] = relationship()
     meeting: Mapped[Meeting | None] = relationship(back_populates="tasks")
+    comments: Mapped[list["Comment"]] = relationship(viewonly=True)
 
     @property
     def assignee_name(self) -> str | None:
         return self.assignee.name if self.assignee else None
+
+    @property
+    def comment_count(self) -> int:
+        return len(self.comments)
 
 
 class Upload(Base):
@@ -123,3 +140,75 @@ class ContributionSnapshot(Base):
     upload: Mapped[float] = mapped_column(default=0.0)
     total: Mapped[float] = mapped_column(default=0.0)
     calculated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class EmailCode(Base):
+    """이메일 인증번호 (비밀번호 재설정 / 가입 인증 공용). 코드 원문은 저장하지 않고 해시만 저장"""
+    __tablename__ = "email_codes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    purpose: Mapped[str] = mapped_column(String(20))  # password_reset | signup
+    code_hash: Mapped[str] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class MeetingAgreement(Base):
+    """배분 결과에 동의한 팀원 (회의록 확정 전)"""
+    __tablename__ = "meeting_agreements"
+    __table_args__ = (UniqueConstraint("meeting_id", "user_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class TeamInvite(Base):
+    """이메일/닉네임 검색으로 보낸 직접 초대. status: pending | accepted | declined"""
+    __tablename__ = "team_invites"
+    __table_args__ = (UniqueConstraint("team_id", "user_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)  # 초대받은 사람
+    invited_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    status: Mapped[str] = mapped_column(String(10), default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    team: Mapped[Team] = relationship()
+    user: Mapped[User] = relationship(foreign_keys=[user_id])
+    inviter: Mapped[User] = relationship(foreign_keys=[invited_by])
+
+
+class Comment(Base):
+    """팀 퀵 피드백 & 코멘트. task_id가 있으면 그 할 일에 대한 코멘트"""
+    __tablename__ = "comments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), index=True)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"), nullable=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    content: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    user: Mapped[User] = relationship()
+
+
+class TaskReview(Base):
+    """완료 승인/보완 요청 기록 (리포트의 '피드백 기여도' 계산용)"""
+    __tablename__ = "task_reviews"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), index=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"), index=True)
+    reviewer_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    action: Mapped[str] = mapped_column(String(10))  # approve | reject
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class AiComment(Base):
+    """팀원별 AI 평가 코멘트 캐시. fingerprint(기여도 수치 요약)가 바뀔 때만 다시 생성"""
+    __tablename__ = "ai_comments"
+    __table_args__ = (UniqueConstraint("team_id", "user_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    comment: Mapped[str] = mapped_column(String(600))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

@@ -59,6 +59,14 @@ def notify(db: Session, user_id: int, kind: str, task: Task | None, dedupe_key: 
     return True
 
 
+def notify_text(db: Session, user_id: int, kind: str, message: str) -> None:
+    """할 일과 무관한 알림(팀 초대 등). 문장은 호출하는 쪽에서 만든다"""
+    db.add(Notification(user_id=user_id, task_id=None, kind=kind, message=message[:500]))
+    user = db.get(User, user_id)
+    if user:
+        send_push(user, "ADOZ", message)
+
+
 def run_daily_reminders(db: Session, today: date | None = None) -> int:
     today = today or today_kst()
     sent = 0

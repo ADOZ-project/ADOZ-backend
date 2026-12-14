@@ -1,6 +1,15 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
+
+
+def _as_utc(v: datetime) -> datetime:
+    """DB에서 읽은 시각은 시간대 정보가 없는 UTC → UTC로 표시해서 항상 '...Z' 로 내보낸다"""
+    return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v
+
+
+UtcDT = Annotated[datetime, AfterValidator(_as_utc)]
 
 
 class ORM(BaseModel):
@@ -24,10 +33,58 @@ class TokenOut(BaseModel):
     token_type: str = "bearer"
 
 
+class OAuthIn(BaseModel):
+    id_token: str = Field(min_length=10, max_length=4096)
+
+
+class OAuthOut(TokenOut):
+    is_new: bool  # 이번 로그인으로 새 계정이 만들어졌는지
+
+
+Character = Literal["a", "d", "o", "z"]
+
+
 class UserOut(ORM):
     id: int
     name: str
     email: EmailStr
+    character: Character | None = None
+    email_verified: bool = True
+
+
+class ProfileUpdate(BaseModel):
+    character: Character | None = None
+
+
+class EmailCodeIn(BaseModel):
+    email: EmailStr
+
+
+class EmailCodeVerifyIn(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=4, max_length=10)
+
+
+class EmailVerifiedOut(BaseModel):
+    email: EmailStr
+    verified: bool = True
+
+
+class UserSearchOut(BaseModel):
+    id: int
+    name: str
+    email: str  # 이메일을 정확히 입력해 찾은 경우가 아니면 일부를 가려서 내려줌
+    character: Character | None = None
+
+
+class PasswordResetIn(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirmIn(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=4, max_length=10)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class FcmTokenIn(BaseModel):
@@ -38,12 +95,14 @@ class FcmTokenIn(BaseModel):
 class TeamCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     deadline: date | None = None
+    subject: str | None = Field(default=None, max_length=100)
 
 
 class TeamUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     deadline: date | None = None
     clear_deadline: bool = False
+    subject: str | None = Field(default=None, max_length=100)  # 빈 문자열("")이면 지움
 
 
 class LeaderIn(BaseModel):
@@ -58,14 +117,68 @@ class MemberOut(BaseModel):
     user_id: int
     name: str
     role: str
+    position: str | None = None
+    character: Character | None = None
+
+
+class MemberUpdate(BaseModel):
+    position: str | None = Field(default=None, max_length=50)  # 빈 문자열("")이면 지움
+
+
+class PendingInviteOut(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    character: Character | None = None
+    status: str = "pending"
+    created_at: UtcDT
 
 
 class TeamOut(BaseModel):
     id: int
     name: str
     invite_code: str
+    invite_expires_at: UtcDT | None = None
     deadline: date | None
+    subject: str | None = None
+    created_at: UtcDT
+    max_members: int
     members: list[MemberOut] = []
+    pending_invites: list[PendingInviteOut] = []
+
+
+class InviteMemberPreview(BaseModel):
+    user_id: int
+    name: str
+    character: Character | None = None
+
+
+class InviteNextDue(BaseModel):
+    title: str
+    due_date: date
+
+
+class InvitePreviewOut(BaseModel):
+    team_name: str
+    inviter_name: str  # 초대 링크를 만든 팀장
+    member_count: int
+    max_members: int
+    is_full: bool
+    members: list[InviteMemberPreview]
+    next_due: InviteNextDue | None
+    expires_at: UtcDT | None
+
+
+class DirectInviteIn(BaseModel):
+    user_id: int
+
+
+class MyInviteOut(BaseModel):
+    id: int
+    team_id: int
+    team_name: str
+    inviter_name: str
+    created_at: UtcDT
 
 
 # ---- task
@@ -80,7 +193,12 @@ class TaskOut(ORM):
     due_date: date | None
     difficulty: int
     status: str
-    completed_at: datetime | None
+    category: str | None = None
+    description: str | None = None
+    progress: int = 0
+    reroll_used: bool = False
+    comment_count: int = 0
+    completed_at: UtcDT | None
 
 
 class TaskCreate(BaseModel):
@@ -88,6 +206,8 @@ class TaskCreate(BaseModel):
     assignee_id: int | None = None
     due_date: date | None = None
     difficulty: int = Field(default=2, ge=1, le=3)
+    category: str | None = Field(default=None, max_length=20)
+    description: str | None = Field(default=None, max_length=200)
     meeting_id: int | None = None  # 확정 전 회의록이면 그 회의의 초안(DRAFT)으로 추가
 
 
@@ -102,6 +222,10 @@ class TaskUpdate(BaseModel):
     assignee_id: int | None = None
     status: str | None = None
     clear_due_date: bool = False  # due_date를 null로 비우고 싶을 때
+    category: str | None = Field(default=None, max_length=20)  # 빈 문자열("")이면 지움
+    description: str | None = Field(default=None, max_length=200)  # 빈 문자열("")이면 지움
+    progress: int | None = Field(default=None, ge=0, le=100)  # 담당자·팀장
+    reroll: bool | None = None  # 룰렛 다시 돌리기: 할 일마다 1번만 (두 번째는 409)
 
 
 class UploadOut(ORM):
@@ -110,7 +234,7 @@ class UploadOut(ORM):
     user_id: int
     filename: str
     char_count: int
-    created_at: datetime
+    created_at: UtcDT
 
 
 # ---- meeting
@@ -125,6 +249,7 @@ class MeetingBrief(ORM):
     title: str
     meeting_date: date
     confirmed: bool
+    confirmed_at: UtcDT | None = None
     ai_source: str
 
 
@@ -132,7 +257,51 @@ class MeetingOut(MeetingBrief):
     team_id: int
     summary: str
     utterance_count: int
+    agreed_user_ids: list[int] = []
     tasks: list[TaskOut]
+
+
+class AgreeOut(BaseModel):
+    agreed_user_ids: list[int]
+    member_count: int
+
+
+class MeetingPreviewIn(BaseModel):
+    raw_text: str = Field(min_length=1, max_length=60000)
+    team_id: int | None = None  # 주면 발언자를 팀원과 연결해 user_id를 채워줌
+
+
+class PreviewTask(BaseModel):
+    assignee_name: str | None
+    title: str
+
+
+class PreviewShare(BaseModel):
+    user_id: int | None
+    name: str
+    ratio: float
+
+
+class MeetingPreviewOut(BaseModel):
+    tasks: list[PreviewTask]
+    share: list[PreviewShare]
+
+
+# ---- comment
+class CommentIn(BaseModel):
+    content: str = Field(min_length=1, max_length=200)
+    task_id: int | None = None
+
+
+class CommentOut(BaseModel):
+    id: int
+    team_id: int
+    task_id: int | None
+    user_id: int
+    name: str
+    character: Character | None = None
+    content: str
+    created_at: UtcDT
 
 
 # ---- contribution / notification
@@ -149,6 +318,9 @@ class ScoreOut(BaseModel):
     tasks_done: int
     on_time_rate: float | None
     persona: str
+    feedback_count: int = 0  # 승인·보완 요청·코멘트를 남긴 횟수
+    feedback_share: float = 0.0  # 팀 전체 피드백 중 내 비중 (0~1)
+    ai_comment: str = ""
 
 
 class NotificationOut(ORM):
@@ -157,4 +329,4 @@ class NotificationOut(ORM):
     kind: str
     message: str
     is_read: bool
-    created_at: datetime
+    created_at: UtcDT

@@ -10,6 +10,7 @@ from ..database import get_db
 from ..deps import get_current_user, require_member
 from ..models import ContributionSnapshot, Team, User
 from ..schemas import ScoreOut
+from ..services.ai_comments import comments_for
 from ..services.contribution import compute_scores
 from ..services.report import build_report
 
@@ -19,7 +20,11 @@ router = APIRouter(tags=["contributions"])
 @router.get("/teams/{team_id}/contributions", response_model=list[ScoreOut])
 def contributions(team_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_member(db, team_id, user)
-    return sorted(compute_scores(db, team_id), key=lambda s: -s.total)
+    scores = sorted(compute_scores(db, team_id), key=lambda s: -s.total)
+    comments = comments_for(db, team_id, db.get(Team, team_id).name, scores)
+    for s in scores:
+        s.ai_comment = comments.get(s.user_id, "")
+    return scores
 
 
 @router.get("/teams/{team_id}/contributions/history")
@@ -28,7 +33,8 @@ def contribution_history(team_id: int, user: User = Depends(get_current_user), d
     require_member(db, team_id, user)
     snaps = db.scalars(select(ContributionSnapshot).where(ContributionSnapshot.team_id == team_id)
                        .order_by(ContributionSnapshot.calculated_at)).all()
-    return [{"at": (s.calculated_at if s.calculated_at.tzinfo else s.calculated_at.replace(tzinfo=timezone.utc)).isoformat(), "user_id": s.user_id, "total": round(s.total, 1),
+    return [{"at": (s.calculated_at if s.calculated_at.tzinfo else s.calculated_at.replace(tzinfo=timezone.utc))
+             .isoformat().replace("+00:00", "Z"), "user_id": s.user_id, "total": round(s.total, 1),
              "speech": round(s.speech, 1), "task": round(s.task, 1), "upload": round(s.upload, 1)} for s in snaps]
 
 

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..models import DONE, DRAFT, REVIEW, ContributionSnapshot, Meeting, Task, Team
 from ..timeutil import KST, to_kst_date, today_kst
-from . import ai
+from .ai_comments import comments_for
 from .contribution import compute_scores
 
 _FONT: str | None = None
@@ -74,7 +74,7 @@ def _bar_chart(scores) -> Drawing:
 def build_report(db: Session, team_id: int) -> bytes:
     team = db.get(Team, team_id)
     scores = sorted(compute_scores(db, team_id), key=lambda s: -s.total)
-    comments = ai.generate_comments(team.name, scores)
+    comments = comments_for(db, team_id, team.name, scores)
     meetings = db.scalars(select(Meeting).where(Meeting.team_id == team_id).order_by(Meeting.meeting_date)).all()
     tasks = db.scalars(select(Task).where(Task.team_id == team_id, Task.status != DRAFT)).all()
     names = {s.user_id: s.name for s in scores}
