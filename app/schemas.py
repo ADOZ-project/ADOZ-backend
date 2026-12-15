@@ -435,8 +435,52 @@ class SearchUpload(BaseModel):
     created_at: UtcDT
 
 
+class SearchMemo(BaseModel):
+    id: int
+    team_id: int
+    team_name: str
+    content: str
+    color: str | None
+    created_by: int
+    created_by_name: str | None
+    updated_at: UtcDT
+
+
 class SearchOut(BaseModel):
     q: str
     tasks: list[SearchTask] = []
     meetings: list[SearchMeeting] = []
     uploads: list[SearchUpload] = []
+    memos: list[SearchMemo] = []
+
+
+# ---------- 퀵메모 ----------
+Coord = Annotated[float, Field(ge=-100000, le=100000)]
+
+
+class MemoCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=500)
+    color: str | None = Field(default=None, max_length=20)
+    x: Coord = 0
+    y: Coord = 0
+
+
+class MemoUpdate(BaseModel):
+    """보낸 필드만 바뀐다. 위치(x, y)는 팀원 누구나, 내용·색은 쓴 사람이나 팀장만"""
+    content: str | None = Field(default=None, min_length=1, max_length=500)
+    color: str | None = Field(default=None, max_length=20)
+    x: Coord | None = None
+    y: Coord | None = None
+
+
+class MemoOut(ORM):
+    id: int
+    team_id: int
+    content: str
+    color: str | None
+    x: float
+    y: float
+    created_by: int
+    created_by_name: str | None = None
+    created_at: UtcDT
+    updated_at: UtcDT
