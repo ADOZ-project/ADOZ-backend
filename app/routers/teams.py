@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user, require_member
-from ..models import (DONE, AiComment, Comment, ContributionSnapshot, Event, Meeting, MeetingAgreement, Task, TaskReview,
+from ..models import (DONE, AiComment, Comment, ContributionSnapshot, Event, Meeting, Memo, MeetingAgreement, Task, TaskReview,
                       Team, TeamInvite, TeamMember, Upload, User, Utterance)
 from ..schemas import (avatar, JoinIn, LeaderIn, MemberOut, MemberUpdate, PendingInviteOut, TeamCreate, TeamOut,
                        TeamUpdate)
@@ -188,7 +188,7 @@ def delete_team(team_id: int, user: User = Depends(get_current_user), db: Sessio
 
     # 외래키 순서대로: 자식 → 부모
     delete_task_children(db, task_ids)
-    for model in (Comment, TaskReview, Upload, ContributionSnapshot, AiComment, TeamInvite, Event):
+    for model in (Comment, TaskReview, Upload, ContributionSnapshot, AiComment, TeamInvite, Event, Memo):
         db.execute(delete(model).where(model.team_id == team_id))
     db.execute(delete(Task).where(Task.team_id == team_id))
     if meeting_ids:

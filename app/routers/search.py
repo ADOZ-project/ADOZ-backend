@@ -7,8 +7,8 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user, require_member
-from ..models import DRAFT, Meeting, Task, Team, TeamMember, Upload, User
-from ..schemas import SearchMeeting, SearchOut, SearchTask, SearchUpload
+from ..models import DRAFT, Meeting, Memo, Task, Team, TeamMember, Upload, User
+from ..schemas import SearchMeeting, SearchMemo, SearchOut, SearchTask, SearchUpload
 
 router = APIRouter(tags=["search"])
 LIMIT = 30
@@ -32,9 +32,9 @@ def _snippet(q: str, *texts: str, width: int = 40) -> str:
 
 @router.get("/search", response_model=SearchOut)
 def search(q: str = Query(..., max_length=100), team_id: int | None = None,
-           type: Literal["task", "meeting", "upload"] | None = None,
+           type: Literal["task", "meeting", "upload", "memo"] | None = None,
            user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """내가 속한 팀 안에서 검색. type을 주면 그 종류만, 없으면 3종류 모두. 종류마다 최신순 최대 30개"""
+    """내가 속한 팀 안에서 검색. type을 주면 그 종류만, 없으면 4종류 모두. 종류마다 최신순 최대 30개"""
     q = q.strip()
     if not q:
         raise HTTPException(422, "검색어를 입력해 주세요")
@@ -75,4 +75,12 @@ def search(q: str = Query(..., max_length=100), team_id: int | None = None,
         out.uploads = [SearchUpload(id=u.id, team_id=u.team_id, team_name=teams[u.team_id], task_id=u.task_id,
                                     task_title=title, filename=u.filename, user_id=u.user_id, uploader_name=name,
                                     created_at=u.created_at) for u, title, name in rows]
+
+    if type in (None, "memo"):
+        rows = db.execute(select(Memo, User.name).outerjoin(User, User.id == Memo.created_by)
+                          .where(Memo.team_id.in_(team_ids), Memo.content.contains(q, autoescape=True))
+                          .order_by(Memo.updated_at.desc(), Memo.id.desc()).limit(LIMIT)).all()
+        out.memos = [SearchMemo(id=m.id, team_id=m.team_id, team_name=teams[m.team_id], content=m.content,
+                                color=m.color, created_by=m.created_by, created_by_name=name,
+                                updated_at=m.updated_at) for m, name in rows]
     return out

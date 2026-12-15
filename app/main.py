@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
 from .database import Base, SessionLocal, engine
 from .migrate import ensure_columns
-from .routers import auth, comments, events, invites, meetings, reports, search, tasks, teams, users
+from .routers import auth, comments, events, invites, meetings, memos, reports, search, tasks, teams, users
 from .services.notifications import run_daily_reminders
 from .timeutil import KST
 
@@ -58,7 +58,7 @@ app = FastAPI(title="ADOZ API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_methods=["*"], allow_headers=["*"],
                    expose_headers=["Content-Disposition"])  # CORS_ORIGINS로 제한
 for r in (auth.router, users.router, teams.router, invites.router, meetings.router, tasks.router,
-          comments.router, reports.router, events.router, search.router):
+          comments.router, reports.router, events.router, search.router, memos.router):
     app.include_router(r)
 
 

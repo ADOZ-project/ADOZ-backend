@@ -108,4 +108,4 @@ def test_search(client):
     assert c.get("/search", params={"q": "%", "type": "meeting"}, headers=a).json()["meetings"] == []
     assert c.get("/search", params={"q": "와이어", "team_id": t2["id"]}, headers=a).status_code == 403
     assert c.get("/search", params={"q": "  "}, headers=a).status_code == 422
-    assert c.get("/search", params={"q": "와이어", "type": "memo"}, headers=a).status_code == 422
+    assert c.get("/search", params={"q": "와이어", "type": "note"}, headers=a).status_code == 422
