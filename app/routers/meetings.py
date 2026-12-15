@@ -1,12 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user, require_member
 from ..models import DRAFT, TODO, Meeting, MeetingAgreement, Task, TeamMember, User, Utterance
 from ..schemas import (AgreeOut, MeetingBrief, MeetingCreate, MeetingOut, MeetingPreviewIn, MeetingPreviewOut,
-                       PreviewShare, PreviewTask)
+                       PreviewShare, PreviewTask, SpeakerStat)
 from ..services import ai, parser
 from ..services.contribution import record_snapshot
 from ..services.notifications import notify
@@ -30,11 +30,28 @@ def reset_agreements(db: Session, meeting_id: int | None) -> None:
         db.execute(delete(MeetingAgreement).where(MeetingAgreement.meeting_id == meeting_id))
 
 
+def _speakers(db: Session, m: Meeting) -> list[SpeakerStat]:
+    """발언자별 횟수·글자 수 (많이 말한 순). 팀원과 연결된 사람은 실명으로 합친다"""
+    names = {u.id: u.name for u in db.scalars(
+        select(User).where(User.id.in_({u.user_id for u in m.utterances if u.user_id})))}
+    stats: dict[tuple, SpeakerStat] = {}
+    for u in m.utterances:
+        key = ("u", u.user_id) if u.user_id else ("n", u.speaker_name)
+        st = stats.get(key)
+        if not st:
+            st = stats[key] = SpeakerStat(user_id=u.user_id, name=names.get(u.user_id, u.speaker_name), count=0, chars=0)
+        st.count += 1
+        st.chars += u.char_count or 0
+    return sorted(stats.values(), key=lambda s: (-s.count, -s.chars, s.name))
+
+
 def _meeting_out(db: Session, m: Meeting) -> MeetingOut:
+    creator = db.get(User, m.created_by)
     return MeetingOut(id=m.id, team_id=m.team_id, title=m.title, meeting_date=m.meeting_date, confirmed=m.confirmed,
-                      confirmed_at=m.confirmed_at, ai_source=m.ai_source, summary=m.summary,
-                      utterance_count=len(m.utterances), agreed_user_ids=agreed_user_ids(db, m),
-                      tasks=list(m.tasks))
+                      confirmed_at=m.confirmed_at, ai_source=m.ai_source, summary=m.summary, raw_text=m.raw_text,
+                      created_by=m.created_by, created_by_name=creator.name if creator else None,
+                      created_at=m.created_at, utterance_count=len(m.utterances), task_count=len(m.tasks),
+                      speakers=_speakers(db, m), agreed_user_ids=agreed_user_ids(db, m), tasks=list(m.tasks))
 
 
 def _team_names(db: Session, team_id: int) -> tuple[dict[int, str], dict[int, str | None]]:
@@ -104,7 +121,19 @@ def create_meeting(team_id: int, body: MeetingCreate, user: User = Depends(get_c
 @router.get("/teams/{team_id}/meetings", response_model=list[MeetingBrief])
 def list_meetings(team_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_member(db, team_id, user)
-    return db.scalars(select(Meeting).where(Meeting.team_id == team_id).order_by(Meeting.id.desc())).all()
+    meetings = db.scalars(select(Meeting).where(Meeting.team_id == team_id).order_by(Meeting.id.desc())).all()
+    ids = [m.id for m in meetings]
+    utt, tsk = {}, {}
+    if ids:  # 목록에서 상세를 N번 부르지 않도록 개수를 한 번에 센다
+        utt = dict(db.execute(select(Utterance.meeting_id, func.count()).where(Utterance.meeting_id.in_(ids))
+                              .group_by(Utterance.meeting_id)).all())
+        tsk = dict(db.execute(select(Task.meeting_id, func.count()).where(Task.meeting_id.in_(ids))
+                              .group_by(Task.meeting_id)).all())
+    names = {u.id: u.name for u in db.scalars(select(User).where(User.id.in_({m.created_by for m in meetings})))}
+    return [MeetingBrief(id=m.id, title=m.title, meeting_date=m.meeting_date, confirmed=m.confirmed,
+                         confirmed_at=m.confirmed_at, ai_source=m.ai_source, created_by=m.created_by,
+                         created_by_name=names.get(m.created_by), created_at=m.created_at,
+                         utterance_count=utt.get(m.id, 0), task_count=tsk.get(m.id, 0)) for m in meetings]
 
 
 @router.get("/meetings/{meeting_id}", response_model=MeetingOut)
