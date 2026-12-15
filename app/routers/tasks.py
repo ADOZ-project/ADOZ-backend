@@ -141,6 +141,7 @@ def update_task(task_id: int, body: TaskUpdate, user: User = Depends(get_current
         if st in (REVIEW, DONE):
             if task.status not in (REVIEW, DONE):  # 완료 제출. 팀원이 2명 이상이면 다른 팀원 승인 후 DONE
                 task.completed_at = utcnow()
+                _clear_reject(task)  # 다시 제출했으니 이전 보완 요청 사유는 지움
                 if _team_size(db, task.team_id) > 1:
                     st, submitted = REVIEW, True
                 else:
@@ -169,6 +170,10 @@ def update_task(task_id: int, body: TaskUpdate, user: User = Depends(get_current
     return task
 
 
+def _clear_reject(task: Task) -> None:
+    task.reject_reason = task.rejected_by = task.rejected_at = None
+
+
 def _review_target(db: Session, task_id: int, user: User) -> Task:
     task, _ = get_task_for_member(db, task_id, user)
     if task.status != REVIEW:
@@ -183,6 +188,7 @@ def approve_task(task_id: int, user: User = Depends(get_current_user), db: Sessi
     """완료 승인 → DONE. 마감 준수는 승인 시각이 아니라 제출 시각(completed_at)으로 판단"""
     task = _review_target(db, task_id, user)
     task.status = DONE
+    _clear_reject(task)
     db.add(TaskReview(team_id=task.team_id, task_id=task.id, reviewer_id=user.id, action="approve"))
     db.flush()
     if task.assignee_id:
@@ -198,11 +204,13 @@ def reject_task(task_id: int, body: RejectIn | None = None, user: User = Depends
                 db: Session = Depends(get_db)):
     """보완 요청 → DOING으로 되돌림"""
     task = _review_target(db, task_id, user)
+    reason = (body.reason or "").strip() if body else ""
     task.status, task.completed_at = DOING, None
+    task.reject_reason, task.rejected_by, task.rejected_at = reason or None, user.id, utcnow()
     db.add(TaskReview(team_id=task.team_id, task_id=task.id, reviewer_id=user.id, action="reject"))
     db.flush()
     if task.assignee_id:
-        notify(db, task.assignee_id, "rejected", task, note=body.reason.strip() if body and body.reason else None)
+        notify(db, task.assignee_id, "rejected", task, note=reason or None)
     db.commit()
     return task
 

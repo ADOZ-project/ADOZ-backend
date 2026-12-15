@@ -213,6 +213,11 @@ class TaskOut(ORM):
     reroll_used: bool = False
     comment_count: int = 0
     completed_at: UtcDT | None
+    # 보완 요청을 받은 뒤 다시 제출하기 전까지만 값이 있음
+    reject_reason: str | None = None
+    rejected_by: int | None = None
+    rejected_by_name: str | None = None
+    rejected_at: UtcDT | None = None
 
 
 class TaskCreate(BaseModel):

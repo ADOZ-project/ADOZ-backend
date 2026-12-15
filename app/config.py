@@ -38,7 +38,10 @@ class Settings(BaseSettings):
     smtp_port: int = 587  # 587 = STARTTLS, 465 = SSL
     smtp_user: str | None = None
     smtp_password: str | None = None
-    mail_from: str | None = None  # 비우면 smtp_user 사용
+    mail_from: str | None = None  # 보내는 사람 이메일. 비우면 smtp_user 사용
+    mail_from_name: str = "ADOZ"
+    # Brevo 메일 API 키. 있으면 SMTP 대신 HTTPS(443)로 보냄 → SMTP 포트를 막는 클라우드(Railway 무료·Hobby)에서도 발송 가능
+    brevo_api_key: str | None = None
 
     # 이메일 인증번호
     email_code_ttl_minutes: int = 10
