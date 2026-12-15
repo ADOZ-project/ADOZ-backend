@@ -1,7 +1,7 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 def _as_utc(v: datetime) -> datetime:
@@ -270,12 +270,25 @@ class MeetingBrief(ORM):
     confirmed: bool
     confirmed_at: UtcDT | None = None
     ai_source: str
+    created_by: int                 # 올린 사람 user_id
+    created_by_name: str | None = None
+    created_at: UtcDT | None = None
+    utterance_count: int = 0        # 인식된 발언(줄) 수
+    task_count: int = 0             # 이 회의록에서 나온 할 일 수
+
+
+class SpeakerStat(BaseModel):
+    user_id: int | None   # 팀원과 연결 못 한 발언자는 null
+    name: str             # 연결됐으면 팀원 실명, 아니면 회의록에 적힌 이름
+    count: int            # 발언 횟수(줄 수)
+    chars: int            # 발언 글자 수(공백 제외)
 
 
 class MeetingOut(MeetingBrief):
     team_id: int
     summary: str
-    utterance_count: int
+    raw_text: str
+    speakers: list[SpeakerStat] = []
     agreed_user_ids: list[int] = []
     tasks: list[TaskOut]
 
@@ -348,3 +361,82 @@ class NotificationOut(ORM):
     message: str
     is_read: bool
     created_at: UtcDT
+
+
+# ---------- 일정 ----------
+class EventCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+    date: date
+    start_time: time | None = None   # "14:00" (없으면 종일)
+    end_time: time | None = None
+    memo: str | None = Field(default=None, max_length=300)
+
+    @model_validator(mode="after")
+    def _check_times(self):
+        self.title = self.title.strip()
+        if not self.title:
+            raise ValueError("제목을 입력해 주세요")
+        if self.end_time and not self.start_time:
+            raise ValueError("끝나는 시간만 넣을 수는 없어요")
+        if self.start_time and self.end_time and self.end_time < self.start_time:
+            raise ValueError("끝나는 시간이 시작 시간보다 빨라요")
+        if self.memo is not None:
+            self.memo = self.memo.strip() or None
+        return self
+
+
+class EventOut(BaseModel):
+    id: int
+    team_id: int
+    team_name: str
+    title: str
+    date: date
+    start_time: str | None   # "HH:MM"
+    end_time: str | None
+    memo: str | None
+    created_by: int
+    created_by_name: str | None
+    created_at: UtcDT
+
+
+# ---------- 통합 검색 ----------
+class SearchTask(BaseModel):
+    id: int
+    team_id: int
+    team_name: str
+    title: str
+    category: str | None
+    status: str
+    assignee_id: int | None
+    assignee_name: str | None
+    due_date: date | None
+    meeting_id: int | None
+
+
+class SearchMeeting(BaseModel):
+    id: int
+    team_id: int
+    team_name: str
+    title: str
+    meeting_date: date
+    confirmed: bool
+    snippet: str   # 검색어가 들어간 부분 앞뒤 (원문 또는 요약에서)
+
+
+class SearchUpload(BaseModel):
+    id: int
+    team_id: int
+    team_name: str
+    task_id: int
+    task_title: str
+    filename: str
+    user_id: int
+    uploader_name: str | None
+    created_at: UtcDT
+
+
+class SearchOut(BaseModel):
+    q: str
+    tasks: list[SearchTask] = []
+    meetings: list[SearchMeeting] = []
+    uploads: list[SearchUpload] = []
