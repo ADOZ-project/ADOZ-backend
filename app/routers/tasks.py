@@ -1,3 +1,4 @@
+import logging
 import os
 import uuid
 
@@ -19,6 +20,7 @@ from ..services.task_cleanup import delete_task_children
 from ..timeutil import to_kst_date, utcnow
 from .meetings import reset_agreements
 
+log = logging.getLogger(__name__)
 router = APIRouter(tags=["tasks"])
 MAX_UPLOAD = 10 * 1024 * 1024
 
@@ -270,3 +272,22 @@ def download_upload(upload_id: int, user: User = Depends(get_current_user), db: 
     if not os.path.exists(up.path):
         raise HTTPException(404, "서버에 파일이 없습니다")
     return FileResponse(up.path, filename=up.filename)
+
+
+@router.delete("/uploads/{upload_id}", status_code=204)
+def delete_upload(upload_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """업로드한 자료 삭제 (올린 사람 본인 또는 팀장). 기여도(업로드 점수)도 다시 계산된다"""
+    up = db.get(Upload, upload_id)
+    if not up:
+        raise HTTPException(404, "파일을 찾을 수 없습니다")
+    member = require_member(db, up.team_id, user)
+    if up.user_id != user.id and member.role != "leader":
+        raise HTTPException(403, "올린 사람 본인이나 팀장만 삭제할 수 있습니다")
+    team_id, path = up.team_id, up.path
+    db.delete(up)
+    db.commit()
+    try:
+        os.remove(path)
+    except OSError:
+        log.warning("업로드 파일 삭제 실패: %s", path)
+    record_snapshot(db, team_id)
