@@ -96,14 +96,23 @@ class Task(Base):
     progress: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0~100
     reroll_used: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 마지막 보완 요청 정보. 담당자가 다시 완료 제출하거나 승인되면 지운다
+    reject_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    rejected_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    assignee: Mapped[User | None] = relationship()
+    assignee: Mapped[User | None] = relationship(foreign_keys=[assignee_id])
+    rejecter: Mapped[User | None] = relationship(foreign_keys=[rejected_by])
     meeting: Mapped[Meeting | None] = relationship(back_populates="tasks")
     comments: Mapped[list["Comment"]] = relationship(viewonly=True)
 
     @property
     def assignee_name(self) -> str | None:
         return self.assignee.name if self.assignee else None
+
+    @property
+    def rejected_by_name(self) -> str | None:
+        return self.rejecter.name if self.rejecter else None
 
     @property
     def comment_count(self) -> int:
